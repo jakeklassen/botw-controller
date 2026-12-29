@@ -18,5 +18,6 @@
     "typescript": "latest",
     "vite": "npm:@voidzero-dev/vite-plus-core@latest",
     "vite-plus": "latest"
-  }
+  },
+  "packageManager": "pnpm@12.30.1"
 }
