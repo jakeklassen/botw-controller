@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Footfall</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <header>
+      <h1>Footfall</h1>
+      <nav>
+        <button id="swap" title="Switch controller and animation (V)"></button>
+        <button id="slow" aria-pressed="false" title="Quarter speed (T)">Slow</button>
+        <button id="marks" aria-pressed="false" title="Show planted feet (F)">Contacts</button>
+        <button id="tune" aria-expanded="false">Tuning</button>
+      </nav>
+    </header>
+    <aside id="panel" hidden></aside>
+    <footer>
+      <p id="meter"><b>0.0</b> m/s <span></span></p>
+      <p id="keys"></p>
+    </footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

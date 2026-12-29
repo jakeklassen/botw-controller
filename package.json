@@ -1,0 +1,22 @@
+{
+  "name": "botw-controller",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev --port 5180",
+    "build": "tsc --noEmit && vp build",
+    "check": "tsc --noEmit && vp check",
+    "test": "node --test --test-isolation=none src/*.test.ts",
+    "sheet": "node scripts/sheet.mjs"
+  },
+  "dependencies": {
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "@types/node": "latest",
+    "@types/three": "latest",
+    "typescript": "latest",
+    "vite": "npm:@voidzero-dev/vite-plus-core@latest",
+    "vite-plus": "latest"
+  }
+}
