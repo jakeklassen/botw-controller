@@ -13,9 +13,11 @@ const height =
   Number(p.get('height')) || Math.floor(Math.floor(1560 / cols) * 1.12) * Math.ceil(n / cols)
 const chrome =
   process.env.CHROME ??
-  ['C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/google-chrome'].find(
-    existsSync,
-  )
+  [
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+  ].find(existsSync)
 mkdirSync('review', { recursive: true })
 mkdirSync('tmp', { recursive: true })
 const profile = mkdtempSync(join(resolve('tmp'), 'sheet-'))

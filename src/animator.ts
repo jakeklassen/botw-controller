@@ -1,7 +1,9 @@
 import { Bone, Euler, Matrix4, Mesh, Quaternion, Vector3, type Object3D } from 'three'
-import { clamp, lerp, smooth, wrap, type Body } from './controller.ts'
+import { clamp, defaults, lerp, smooth, wrap, type Body } from './controller.ts'
 import { heightAt, normalAt, stepUp, supportAt } from './terrain.ts'
 import { blank, boneIndex, capturedStance, capturedStride, sampleGait, clear } from './gaits.ts'
+import { CarryPoint, CarryTurn } from './ease.ts'
+import { bend } from './style.ts'
 
 // Strides come from captured human motion (gaits.ts). Everything between strides is
 // computed. Feet are contacts in the world:
@@ -106,6 +108,8 @@ const foot = (side: 1 | -1) => ({
   // How far the shoe is bent at the ball
   bend: 0,
   need: 0,
+  // How much the knee still follows the shoe, 1 while planted
+  grip: 0,
   // How far a turn has pulled this swing in under the body, 0..1
   tuck: 0,
   // How far behind the body it was when it left the ground
@@ -129,6 +133,10 @@ const foot = (side: 1 | -1) => ({
   fromRise: 0,
   // Extra lift to clear a lip
   raise: 0,
+  // Lift that carries it over the nose of a step on the way down
+  skim: 0,
+  // Detour round the other leg
+  aside: 0,
   // Eased height of the ground this step is heading for
   aim: 0,
   since: 0,
@@ -146,6 +154,17 @@ const ease = (z: number, limit: number) =>
   z > limit ? z : limit - 0.09 * (1 - exp((z - limit) / 0.09))
 
 const restX = 0.155
+// Turning faster than this, in radians a second, is a pivot and not a curve
+const hard = 4
+
+// How far he still travels in a braced reversal
+const stopping = (b: Body) => (b.speed * b.speed) / (2 * defaults.skid)
+
+// Rise per metre of the surface itself along the way he goes. Step edges read as level.
+function incline(b: Body) {
+  const n = normalAt(b.x, b.z)
+  return -(n.x * sin(b.heading) + n.z * cos(b.heading)) / n.y
+}
 
 // Arms through a jump, keyed by falling speed: launch, top, on the way down, touchdown
 type Stroke = { swing: Keys; bend: Keys; open: Keys }
@@ -201,10 +220,15 @@ export function createAnimator(scene: Object3D) {
     wanted: false,
     idle: 0,
     skidSide: 1,
+    skidding: false,
+    pivot: 0,
     leadSoft: 1,
     cycle: 0,
     air: 0,
     skid: 0,
+    // Incline underfoot, and the share of it the trunk answers
+    incline: 0,
+    slope: 0,
     // Share of a running take-off in this jump
     leap: 0,
     // Vertical speed in the air. Kept after landing so the pose blends out instead of popping
@@ -225,6 +249,8 @@ export function createAnimator(scene: Object3D) {
     az: 0,
     pitch: new Spring(25, 0.62),
     bank: new Spring(16, 0.7),
+    // Running a curve: -1 to his right, 1 to his left
+    curve: new Spring(12, 0.85),
     twist: new Spring(13, 0.6),
     squash: new Spring(17, 0.62),
     look: new Spring(16, 0.9),
@@ -239,6 +265,12 @@ export function createAnimator(scene: Object3D) {
     })),
     spread: new Spring(11, 0.5),
     reach: new Spring(12, 0.8),
+    // Momentum of each part when the pose it is given jumps. Hands are looser than the trunk.
+    keep: {
+      hip: new CarryPoint(60, 30),
+      trunk: [0, 1, 2, 3, 4, 5].map(() => new CarryTurn(170, 24)),
+      arms: [0, 1].map(() => [0, 1, 2, 3].map((k) => new CarryTurn(k > 1 ? 420 : 340, 22))),
+    },
   })
   let s = make()
 
@@ -315,6 +347,8 @@ export function createAnimator(scene: Object3D) {
     f.span = max(0.07, span)
     f.lift = lift
     f.raise = 0
+    f.aside = 0
+    f.skim = 0
     f.tuck = 0
     f.aim = f.fromFloor
     f.fromPitch = f.pitch
@@ -387,10 +421,12 @@ export function createAnimator(scene: Object3D) {
     const x = lerp(s.feet[i].side * 0.1, a.x, min(1, size)),
       // Short steps downhill, landing under the body on a bent knee
       z = a.z * size * (a.z > 0 ? 1 - 0.22 * s.down : 1)
-    // Step towards the way he is going, but never across the other leg
+    // Step the way he is going. In a steady turn both feet run in lanes along that line, so they
+    // pass side by side. Far off it, as in a pivot, never step across the other leg.
     const over = z * sin(slip)
+    const shy = lerp(1, 0.25, smooth(abs(slip), 0.25, 0.6))
     return {
-      x: x * cos(slip) + over * (over * s.feet[i].side < 0 ? 0.25 : 1),
+      x: x * cos(slip) + over * (over * s.feet[i].side < 0 ? shy : 1),
       y: lerp(ankle, a.y, min(1, size)),
       z: z * cos(slip) - x * sin(slip),
     }
@@ -403,6 +439,8 @@ export function createAnimator(scene: Object3D) {
     if (!b.wants && (b.speed < 1.8 || s.tapping <= 0)) rate = max(rate, (1 - g.stance) / 0.24)
     s.phase = (s.phase + rate * dt) % 1
     sampleGait(s.v, s.phase, s.stride)
+    // His height with the stair edges smoothed out, as the hips will have it this tick
+    const ride = b.y + (s.stepOffset - b.hop) * exp(-dt * 13)
     const slip = wrap(b.heading - b.yaw)
     const dir = { x: sin(slip), z: cos(slip) }
     s.feet.forEach((f, i) => {
@@ -454,28 +492,30 @@ export function createAnimator(scene: Object3D) {
       }
       // In a turn the free leg folds in low and passes under the hip. Left long it would swing
       // round with the body like a door.
-      const wide = max(abs(b.yawRate) / 5, smooth(f.side * body.x, 0.17, 0.3))
+      const wide = max(smooth(abs(b.yawRate), hard, 8), smooth(f.side * body.x, 0.17, 0.3))
       f.tuck = damp(f.tuck, max(f.tuck * 0.98, min(1, wide)), 32, dt)
       const tuck = f.tuck * smooth(u, 0, 0.2) * (1 - smooth(u, 0.5, 0.92))
-      body.x = lerp(body.x, f.side * 0.1, tuck * 0.8)
+      body.x = lerp(body.x, f.side * 0.1 + body.z * sin(slip), tuck * 0.8)
       body.z = lerp(body.z, max(body.z, -0.2), tuck * 0.7)
       const here = world(b, body)
       f.pitch = clamp(model.pitch + f.fromPitch * (1 - smooth(u, 0, 0.6)), -0.5, 2.8)
       const left = (1 - u) * span
       const under = tread(b, here.x + b.vx * left * u, here.z + b.vz * left * u, f.yaw)
-      f.aim = damp(f.aim, under, 26, dt)
-      const land = lerp(f.aim, under, smooth(u, 0.75, 1))
+      f.aim = damp(f.aim, under, lerp(26, 60, smooth(u, 0.65, 0.9)), dt)
+      // The spot can turn out to be a step lower at the last moment. Reach down for it quickly
+      // but never fall to it.
+      const land = max(f.aim, lerp(f.aim, under, smooth(u, 0.75, 1)))
       const rise = m.y + hermite(f.from.y, clamp(f.drift.y * k, -0.12, 0.12), 0, 0, fade)
       // Downhill the ground he left is above him and the ground ahead is below. Carry the foot
       // level with the body between the two, or it is flung up behind and stabs down in front.
       const level = lerp(
-        lerp(f.fromFloor, min(f.fromFloor, b.y), smooth(u, 0, 0.3)),
+        lerp(f.fromFloor, min(f.fromFloor, ride), smooth(u, 0, 0.3)),
         land,
         smooth(u, 0.62, 1),
       )
       const base = lerp(lerp(f.fromFloor, land, smooth(u, 0, 0.8)), level, min(1, s.down * 1.9))
       let y = base + lerp(rise, roll(f.pitch).y, smooth(u, 0.9, 1))
-      y = lerp(y, min(y, b.y + 0.3), tuck * 0.8)
+      y = lerp(y, min(y, ride + 0.3), tuck * 0.8)
       // Clear a lip before crossing it
       const reach = footing(b, here.x, here.z)
       const toeAhead = footing(b, here.x + sin(b.yaw) * 0.16, here.z + cos(b.yaw) * 0.16)
@@ -495,12 +535,15 @@ export function createAnimator(scene: Object3D) {
       y += f.raise * (1 - smooth(u, 0.85, 1))
       // Coming down onto a descent, meet the ground here and not the lower ground ahead
       const meet = reach + min(roll(f.pitch).y, ankle + 0.05) + 0.012
-      y += max(0, meet - y) * s.down * smooth(u, 0.6, 0.8)
+      // Past the nose of a step that lift eases off, or the foot would drop over the edge
+      const held = max(0, meet - y) * s.down * smooth(u, 0.6, 0.8)
+      f.skim = held > f.skim ? held : damp(f.skim, held, 32, dt)
+      y += f.skim * (1 - smooth(u, 0.93, 1)) + held * smooth(u, 0.93, 1)
       // Never fold the heel up past the hip, even while the body catches up on stairs
-      y = min(y, max(clear, b.y + s.stepOffset + 0.72))
+      y = min(y, max(clear, ride + 0.72))
       f.ankle = { x: here.x, y, z: here.z }
       f.yaw += wrap(b.yaw + model.yaw - f.yaw) * twist(u, (rate * dt) / max(0.05, 1 - f.lift))
-      part(b, f)
+      part(b, f, dt)
       if (u >= 1) {
         plant(b, f)
         s.lead = f.side
@@ -508,17 +551,20 @@ export function createAnimator(scene: Object3D) {
     })
   }
 
-  // Push a swinging foot out round the other leg when it would pass through it
-  function part(b: Body, f: Foot) {
+  // Steer a swinging foot round the other leg when it would pass through it. The detour comes
+  // and goes gently: a foot that dodges and springs back looks as if it hit something.
+  function part(b: Body, f: Foot, dt: number) {
     const other = s.feet[f.side === 1 ? 1 : 0]
     const p = local(b, f.ankle),
       o = local(b, other.ankle)
-    const near = 1 - smooth(abs(p.z - o.z), 0.14, 0.42)
-    const need = 0.09 + 0.06 * smooth(abs(b.yawRate), 0.6, 4)
-    const gap = f.side * (p.x - o.x)
-    const push = clamp(need - gap, 0, 0.22) * near * smooth(f.u, 0, 0.25)
-    if (push <= 0) return
-    const at = world(b, { x: p.x + f.side * push, y: 0, z: p.z })
+    // Out of a pivot the feet keep to their own sides however far apart they are
+    const near = max(1 - smooth(abs(p.z - o.z), 0.14, 0.42), smooth(s.pivot, 0, 0.5))
+    const need = 0.09 + 0.06 * smooth(abs(b.yawRate), hard, 8)
+    const push = clamp(need - f.side * (p.x - o.x), 0, 0.32) * near
+    const quick = lerp(45, 110, smooth(abs(b.yawRate), hard, 8))
+    f.aside = damp(f.aside, push, push > f.aside ? quick : 12, dt)
+    if (f.aside < 1e-4) return
+    const at = world(b, { x: p.x + f.side * f.aside, y: 0, z: p.z })
     f.ankle.x = at.x
     f.ankle.z = at.z
   }
@@ -620,8 +666,11 @@ export function createAnimator(scene: Object3D) {
         z = hermite(f.from.z, clamp(f.drift.z * k, -0.7, 0.7), gz, 0, u)
       const floor = tread(b, gx, gz, g.yaw)
       const far = hypot(gx - f.from.x, gz - f.from.z)
-      const arc = sin(Math.PI * u ** 0.85) * min(0.13, 0.025 + 0.16 * far)
-      const rise = lerp(f.from.y, floor + re.y, smooth(u, 0, 0.95)) + arc
+      // A step redirected in the air is up already, and a hurried one has no time to climb
+      const up = clamp((f.from.y - floor - ankle) / 0.13, 0, 1)
+      const arc =
+        sin(Math.PI * u) ** 2 * min(0.13, 0.025 + 0.16 * far) * (1 - up) * min(1, f.span / 0.16)
+      const rise = hermite(f.from.y, clamp(f.drift.y * k, -0.12, 0.12), floor + re.y, 0, u) + arc
       f.ankle = { x, y: max(rise, footing(b, x, z) + ankle * 0.96), z }
       f.pitch = curve(u, [
         [0, f.fromPitch],
@@ -630,7 +679,7 @@ export function createAnimator(scene: Object3D) {
         [1, contact],
       ])
       f.yaw += wrap(g.yaw - f.yaw) * twist(u, dt / f.span)
-      part(b, f)
+      part(b, f, dt)
       if (u >= 1) {
         plant(b, f)
         const o = f === l ? r : l
@@ -763,15 +812,26 @@ export function createAnimator(scene: Object3D) {
       if (l.planted !== r.planted) s.lead = l.planted ? -1 : 1
       else s.lead = local(b, l.ankle).z > local(b, r.ankle).z ? 1 : -1
       for (const f of s.feet) {
-        f.planted = false
-        f.hang = local(b, f.ankle)
-        f.hangVel = turn(b, {
-          x: (f.vel.x - b.vx) * 0.5,
-          y: -b.vy * 0.5,
-          z: (f.vel.z - b.vz) * 0.5,
+        // The body has already moved this tick and the feet have not. Start from where they stood
+        // to each other, or that tick counts twice and the free foot is thrown down.
+        f.hang = local(b, {
+          x: f.ankle.x + b.vx * dt,
+          y: f.ankle.y + b.vy * dt,
+          z: f.ankle.z + b.vz * dt,
         })
+        // In a jump the legs keep all the speed they had
+        const keep = b.jumped ? 1 : 0.5
+        f.hangVel = turn(b, {
+          x: (f.vel.x - b.vx) * keep,
+          y: ((f.planted ? 0 : f.vel.y) - b.vy) * keep,
+          z: (f.vel.z - b.vz) * keep,
+        })
+        f.planted = false
       }
       s.mode = 'air'
+      // The jump starts at once, but his weight is still on its way up: the hips lag a few
+      // centimetres and the leg pushes off instead of being yanked from the ground
+      if (b.jumped) s.keep.hip.vel.y -= b.vy * 0.8
       // The arms leave from where the run has them: ahead across from the driving knee
       const pace = smooth(b.speed, 0.8, 4)
       // Bouncing straight out of a landing they are already in motion, so let them be
@@ -794,7 +854,8 @@ export function createAnimator(scene: Object3D) {
       if (s.mode === 'step' && b.wants && !b.skid && b.speed > 0.12 && !swivel) enterCycle(b, g)
       // Letting go never abandons a step in the air. It lands, and then he stops. Otherwise
       // tapping a direction would keep restarting the same leg.
-      else if (s.mode === 'cycle' && (b.skid || (!b.wants && !finishing(b)))) {
+      // A reversal picks its brace whatever he was doing: between two keys he is already stopping.
+      else if (b.skid ? !s.skidding : s.mode === 'cycle' && !b.wants && !finishing(b)) {
         s.mode = 'step'
         const [l, r] = s.feet
         let f = !l.planted ? l : !r.planted ? r : local(b, l.at).z < local(b, r.at).z ? l : r
@@ -803,7 +864,8 @@ export function createAnimator(scene: Object3D) {
           s.skidSide = b.spin < 0 ? 1 : -1
           const brace = s.skidSide === 1 ? l : r,
             free = brace === l ? r : l
-          release(b, brace, clamp(brace.planted ? 0.12 : (1 - brace.u) * 0.24, 0.07, 0.14))
+          if (!brace.planted || local(b, brace.at).z < stopping(b) - 0.05)
+            release(b, brace, clamp(brace.planted ? 0.12 : (1 - brace.u) * 0.24, 0.07, 0.14))
           if (!free.planted) release(b, free, 0.2)
         } else {
           // Redirect the step in progress so it lands where the weight will be. It passes the
@@ -818,6 +880,7 @@ export function createAnimator(scene: Object3D) {
       }
     }
 
+    s.skidding = b.skid
     if (s.mode === 'cycle') cycleFeet(b, g, dt)
     else if (s.mode === 'step') stepFeet(b, dt)
     else airFeet(b, dt)
@@ -869,20 +932,26 @@ export function createAnimator(scene: Object3D) {
       f.vel.z = (f.ankle.z - old[i].z) / dt
     })
 
-    // The controller turns a reversal round whichever foot lands next
+    // The controller turns a reversal round whichever foot lands next, unless one is already
+    // down far enough ahead to stop over
     const [fl, fr] = s.feet
+    const ahead = [fl, fr].map((f) => (f.planted ? local(b, f.at).z : -1) - stopping(b))
     b.nextFoot =
-      fl.planted && fr.planted
-        ? local(b, fl.ankle).z < local(b, fr.ankle).z
+      max(...ahead) > 0
+        ? ahead[0] > ahead[1]
           ? 1
           : -1
-        : !fl.planted && !fr.planted
-          ? fl.u > fr.u
+        : fl.planted && fr.planted
+          ? local(b, fl.ankle).z < local(b, fr.ankle).z
             ? 1
             : -1
-          : fl.planted
-            ? -1
-            : 1
+          : !fl.planted && !fr.planted
+            ? fl.u > fr.u
+              ? 1
+              : -1
+            : fl.planted
+              ? -1
+              : 1
     b.braced = b.skid && (s.skidSide === 1 ? fl : fr).planted
 
     // Weights and body springs
@@ -893,11 +962,22 @@ export function createAnimator(scene: Object3D) {
     if (!b.grounded) s.vy = b.vy
     s.fall = damp(s.fall, b.grounded ? 0 : smooth(-b.vy, 9.8, 13), b.grounded ? 14 : 9, dt)
     s.skid = damp(s.skid, b.skid ? 1 : 0, b.skid ? 24 : 9, dt)
+    s.pivot = damp(s.pivot, b.skid || b.push > 0 ? 1 : 0, b.skid ? 24 : 9, dt)
     s.brake = damp(s.brake, b.grounded && !b.wants ? smooth(b.speed, 0.8, 5) : 0, 18, dt)
     s.down = damp(s.down, b.grounded ? smooth(-b.grade, 0.03, 0.55) : 0, 12, dt)
     s.still = damp(s.still, b.speed < 0.05 && b.grounded ? 1 : 0, 3, dt)
     s.stepOffset = (s.stepOffset - (b.grounded ? b.hop : 0)) * exp(-dt * 13)
-    const slope = b.grounded ? b.grade : 0
+    // Lean for the climb, but back only on a real incline. A stair tread is level, so he stays
+    // over his feet. Standing still he is upright whatever the ground does.
+    const going = b.grounded ? smooth(b.speed, 0.1, 1) : 0
+    s.incline = damp(s.incline, incline(b), 14, dt)
+    s.slope = damp(
+      s.slope,
+      going * (b.grade > 0 ? b.grade : max(b.grade, min(0, s.incline))),
+      14,
+      dt,
+    )
+    const slope = s.slope
     s.pitch.to(
       clamp(s.az * (s.az > 0 ? 0.0145 : 0.0115), -0.42, 0.27) *
         (b.grounded ? 1 : 0.35) *
@@ -908,6 +988,10 @@ export function createAnimator(scene: Object3D) {
     // Side-on in a reversal the braking is not a corner, and a lean would outlast the turn
     const corner = b.skid || b.push > 0 ? 0.3 : 1
     s.bank.to(clamp(-s.ax * 0.017, -0.3, 0.3) * corner, dt)
+    s.curve.to(
+      clamp(b.yawRate / 3.2, -1, 1) * smooth(b.speed, 1.5, 4.2) * (b.grounded ? corner : 0),
+      dt,
+    )
     s.twist.to(clamp(b.yawRate * 0.035, -0.45, 0.45), dt)
     s.squash.to(0, dt)
     s.squash.x = max(-0.36, s.squash.x)
@@ -978,17 +1062,21 @@ export function createAnimator(scene: Object3D) {
     hy -= c * s.down * (0.02 + 0.6 * max(0, hy - 0.74))
     // A longer stride than the captured one needs a slightly lower pelvis to reach
     hy -= c * (0.006 + 0.16 * max(0, g.stretch - 1))
-    hy += s.stepOffset * (1 - air)
     hy = lerp(hy, 0.842, air)
     hy +=
       s.squash.x -
       0.125 * s.skid -
       0.05 * s.brake -
-      0.045 * abs(b.grade) * (1 - air) -
+      0.045 * abs(b.grade) * smooth(b.speed, 0.1, 1) * (1 - air) -
       0.03 * abs(s.bank.x)
-    const hx = stride.hip.x * c + s.swayX.x - s.bank.x * 0.5
-    const hz =
+    const hx0 = stride.hip.x * c + s.swayX.x - s.bank.x * 0.5
+    const hz0 =
       lerp(-0.012, stride.hip.z, c) + s.pitch.x * 0.24 + s.squash.x * 0.22 - 0.05 * air * moving
+    const at = s.keep.hip.apply(va.set(hx0, hy, hz0), dt)
+    const hx = at.x,
+      hz = at.z
+    // This one cancels a jump of the body itself, tick for tick, so it stays out of that
+    hy = at.y + s.stepOffset * (1 - air) * (1 - air)
     const airLean = air * (lerp(0.06, 0.2, moving) - 0.12 * rising)
     // Lean the body adds on top of the stride: effort, slopes, landings, braking
     const extra = s.pitch.x - s.squash.x * 1.7 + 0.1 * s.skid
@@ -1039,6 +1127,18 @@ export function createAnimator(scene: Object3D) {
     mix(qChest, 'Spine2', 1, 1)
     // The captured runner looks where they please. Keep the player's eyes on the way ahead.
     qNeck.slerp(qb.copy(qChest).slerp(qHead, 0.5), c)
+    // Into the curve
+    const curl = s.curve.x
+    const round = (out: Quaternion, share: number, turn: number) =>
+      out.premultiply(
+        E(qa, abs(curl) * bend.chestPitch * share, curl * turn, -curl * bend.chestRoll * share),
+      )
+    round(qHips, 0, bend.pelvisTurn)
+    round(qSpine, 0.3, lerp(bend.pelvisTurn, bend.chestTurn, 0.3))
+    round(qSpine1, 0.65, lerp(bend.pelvisTurn, bend.chestTurn, 0.65))
+    round(qChest, 1, bend.chestTurn)
+    round(qNeck, bend.headRoll, bend.chestTurn * 0.7)
+    s.keep.trunk.forEach((k, i) => k.apply([qHips, qSpine, qSpine1, qChest, qNeck, qHead][i], dt))
     hips.quaternion.copy(qHips)
     place(spine, qHips, qSpine)
     place(spine1, qSpine, qSpine1)
@@ -1103,8 +1203,10 @@ export function createAnimator(scene: Object3D) {
       D.normalize()
       const toe = wrap(f.yaw - b.yaw)
       // A planted knee follows its shoe. A free one points where he is going.
+      // Letting go of the ground hands over from one to the other without a flick.
+      f.grip = f.planted ? 1 : damp(f.grip, 0, 24, dt)
       const out =
-        (f.planted ? clamp(toe, -1, 1) * 0.9 : clamp(toe, -0.35, 0.35) * 0.7) +
+        lerp(clamp(toe, -0.35, 0.35) * 0.7, clamp(toe, -1, 1) * 0.9, f.grip) +
         o.side * (0.05 - 0.5 * s.squash.x)
       // The knee folds about the thigh's own side-to-side axis. That stays well defined however
       // tightly the leg folds or however far it swings.
@@ -1200,6 +1302,25 @@ export function createAnimator(scene: Object3D) {
       carry(qArm, 'Arm')
       carry(qFore, 'ForeArm')
       carry(qHand, 'Hand')
+      // The outside arm goes wide round the curve and the inside one stays tucked
+      const inner = curl * o.side > 0,
+        lean = abs(curl),
+        shape = inner ? bend.inside : bend.outside
+      const swing = (out: Quaternion, share: number, fold: number) =>
+        out.premultiply(
+          E(
+            qa,
+            -fold * lean,
+            (curl * bend.chestTurn - o.side * shape.across * lean) * share,
+            o.side * shape.open * lean * share - curl * bend.chestRoll,
+          ),
+        )
+      swing(qClav, 0.15, 0)
+      swing(qArm, 1, 0)
+      swing(qFore, 0.8, shape.fold)
+      swing(qHand, 0.8, shape.fold)
+      const keep = s.keep.arms[o.side === 1 ? 0 : 1]
+      ;[qClav, qArm, qFore, qHand].forEach((k, i) => keep[i].apply(k, dt))
       place(o.clavicle, qChest, qClav)
       place(o.arm, qClav, qArm)
       place(o.fore, qArm, qFore)

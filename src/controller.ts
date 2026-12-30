@@ -112,7 +112,8 @@ export function advance(b: Body, input: Input, t: Tuning, dt: number) {
   const size = Math.hypot(input.x, input.z)
   let want = targetSpeed(size, input, t)
   b.wants = want > 0
-  const aim = b.wants ? Math.atan2(input.x, input.z) : b.heading
+  // Between two keys a reversal still knows where it was going
+  const aim = b.wants ? Math.atan2(input.x, input.z) : b.skid ? b.exit : b.heading
   const before = b.speed
   if (input.jump) b.buffer = 0.13
 
@@ -128,14 +129,15 @@ export function advance(b: Body, input: Input, t: Tuning, dt: number) {
 
     if (b.skid) {
       // Commit to the plant, but let go at once if the player changes their mind.
-      if (!b.wants || Math.abs(off) < 1.1) b.skid = false
+      // Letting go only finishes the plant without the push.
+      if (Math.abs(off) < 1.1) b.skid = false
       else {
         b.speed = Math.max(0, b.speed - t.skid * dt)
         if (b.speed < 0.25) {
           b.skid = false
-          b.push = 0.24
+          b.push = b.wants ? 0.24 : 0
           b.heading = aim
-          b.speed = 0.25
+          b.speed = b.wants ? 0.25 : 0
         }
       }
     } else if (b.wants && b.speed > 3 && Math.abs(off) > 2.5) {
@@ -159,7 +161,8 @@ export function advance(b: Body, input: Input, t: Tuning, dt: number) {
       if (b.recover > 0) gain *= 0.3
       b.speed = approach(b.speed, top, (top > b.speed ? gain : 20) * dt)
     }
-    b.push = Math.max(0, b.push - dt)
+    // Turning back during the push off is a new turn, free to go the short way round
+    b.push = b.wants && Math.abs(wrap(aim - b.exit)) > 1 ? 0 : Math.max(0, b.push - dt)
     b.recover = Math.max(0, b.recover - dt)
     b.vx = Math.sin(b.heading) * b.speed
     b.vz = Math.cos(b.heading) * b.speed

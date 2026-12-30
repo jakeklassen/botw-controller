@@ -50,7 +50,8 @@ for (let i = 0; shot < n && i < 120 * 60; i++) {
   if (t + 1e-6 < from + ((to - from) * shot) / Math.max(1, n - 1)) continue
   root.position.set(b.x, b.y, b.z)
   root.rotation.y = b.yaw
-  const a = base - angle
+  // 'chase' stays behind him through a turn, as in play
+  const a = view === 'chase' ? b.heading + Math.PI : base - angle
   cam.position.set(b.x + Math.sin(a) * dist, b.y + 1.15, b.z + Math.cos(a) * dist)
   cam.lookAt(b.x, b.y + 0.84, b.z)
   sun.position.set(b.x + 5, b.y + 12, b.z + 6)

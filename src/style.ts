@@ -135,6 +135,19 @@ export const styles: Record<'walk' | 'jog' | 'run' | 'sprint', Style> = {
   },
 }
 
+// Running a curve is its own way of running, not a straight run tipped over. Added on top of
+// the stride at full lean, in radians. The chest opens into the turn, the inside arm stays low
+// and close, the outside arm reaches wide and round, and the head stays nearly level.
+export const bend = {
+  pelvisTurn: 0.1,
+  chestTurn: 0.2,
+  chestRoll: 0.12,
+  chestPitch: 0.06,
+  headRoll: 0.55,
+  inside: { open: -0.2, across: -0.12, fold: 0.22 },
+  outside: { open: 0.34, across: 0.2, fold: -0.16 },
+}
+
 const euler = new Euler()
 export const turn = (out: Quaternion, x: number, y: number, z: number) =>
   out.setFromEuler(euler.set(x, y, z, 'YXZ'))

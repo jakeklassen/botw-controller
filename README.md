@@ -24,6 +24,8 @@ T is quarter speed, F marks planted feet, R resets.
 - `src/animator.ts` animates it. A foot is a contact in the world. It locks where it lands,
   and the pelvis and knees are solved around it. Steady strides follow a cadence. Stops,
   reversals, landings and turning on the spot use timed steps aimed at where the body will be.
+- `src/ease.ts` keeps the body's momentum when its goal suddenly changes, so no change of move shows
+  as a pop. It notices the jump itself, so new moves are covered too.
 - `src/style.ts` is the character: lean, open elbows, shoulder and hip twist, heel kick, bounce.
   Each pace has its own short block of numbers. Change these to change who is running, and use
   the Style slider under Tuning to set how much of it he wears (`usual` in `src/gaits.ts`). Link's
@@ -46,7 +48,10 @@ checks foot slide, leg reach, joint snaps and response times. `src/anatomy.test.
 turns from 60 to 180 degrees on every part of the stride and checks that the legs never
 intersect, the knees never cross, and steady strides stay close to the styled ones.
 `src/pivot.test.ts` turns hard at every point of the stride and `src/slope.test.ts` runs down long
-ramps, both watching for a flung leg. `src/air.test.ts` checks
+ramps, both watching for a flung leg. `src/stairs.test.ts` checks that he stays upright on
+stairs, walking down or standing on a tread. `src/keys.test.ts` reverses with a real
+moment between two keys, and changes direction again mid-turn. `src/smooth.test.ts` runs circles and
+stairs and checks that no swinging foot hitches. `src/air.test.ts` checks
 that a jump looks like a leap and not a fall. `src/tap.test.ts` hammers a direction key at every
 rhythm and checks that the legs take turns.
 `src/rhythm.test.ts` checks that the legs keep the styled stride's timing and that circling stays

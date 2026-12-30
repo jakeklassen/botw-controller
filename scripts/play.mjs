@@ -5,9 +5,11 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { join, resolve } from 'node:path'
 const chrome =
   process.env.CHROME ??
-  ['C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/google-chrome'].find(
-    existsSync,
-  )
+  [
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+  ].find(existsSync)
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 mkdirSync('review', { recursive: true })
 mkdirSync('tmp', { recursive: true })

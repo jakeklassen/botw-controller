@@ -39,6 +39,31 @@ export const takes: Record<string, Take> = {
   },
   reverse: { seconds: 3, start: { ...east, x: -4 }, input: (t) => right(t < 1.2 ? 1 : -1) },
   reverse2: { seconds: 3, start: { ...east, x: -4 }, input: (t) => right(t < 1.5 ? 1 : -1) },
+  // As on a keyboard, with a moment between letting go of one key and pressing the other
+  keyreverse: {
+    seconds: 3,
+    start: { ...east, x: -6 },
+    input: (t) => (t < 1.44 ? right() : t < 1.47 ? {} : right(-1)),
+  },
+  // Changing his mind over and over
+  flips: {
+    seconds: 3,
+    start: { ...east, x: -6 },
+    input: (t) => {
+      const u = (t - 1.48) % 0.24
+      return t < 1.48
+        ? { ...right(), sprint: 1 }
+        : u < 0.04
+          ? {}
+          : right((t - 1.48) % 0.48 < 0.24 ? -1 : 1)
+    },
+  },
+  sprintkeyreverse: {
+    seconds: 3,
+    start: { ...east, x: -6 },
+    input: (t) =>
+      t < 1.64 ? { ...right(), sprint: 1 } : t < 1.74 ? {} : { ...right(-1), sprint: 1 },
+  },
   sprintreverse: {
     seconds: 3.4,
     start: { ...east, x: -10 },
@@ -96,6 +121,18 @@ export const takes: Record<string, Take> = {
     seconds: 4,
     start: { x: 17, z: 5, yaw: Math.PI },
     input: () => ({ x: 0, z: -0.5 }),
+  },
+  stairsdown: { seconds: 2.4, start: { x: 17, z: -2, yaw: 0 }, input: () => ({ x: 0, z: 1 }) },
+  stairsdownwalk: {
+    seconds: 5,
+    start: { x: 17, z: -0.8, yaw: 0 },
+    input: () => ({ x: 0, z: 0.5 }),
+  },
+  // Let go halfway down and stand on a tread
+  stairsstop: {
+    seconds: 4,
+    start: { x: 17, z: -0.8, yaw: 0 },
+    input: (t) => (t < 1.9 ? { x: 0, z: 0.5 } : {}),
   },
   mounds: { seconds: 4, start: { x: -9, z: 17, yaw: Math.PI / 2 }, input: () => right() },
   drop: {
